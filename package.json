@@ -1,0 +1,18 @@
+{
+  "name": "construction-connect",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Zimbabwe's B2B manufacturing marketplace",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "dotenv": "^16.5.0",
+    "mongodb": "^6.17.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

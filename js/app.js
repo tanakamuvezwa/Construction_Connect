@@ -1,7 +1,7 @@
 /**
  * Construction Connect (Zimbo-Connect) - Main Application Controller
  * Handles Navigation, Rendering, Catalog, Cart, Checkout, Custom Designs,
- * and Formspree AJAX Integrations.
+ * and secure marketplace API integrations.
  */
 
 // Global State
@@ -14,7 +14,22 @@ document.addEventListener('DOMContentLoaded', () => {
   initApp();
 });
 
-function initApp() {
+async function initApp() {
+  try {
+    const [{ user }, catalog] = await Promise.all([
+      ConstructionApi.request('auth/me'),
+      ConstructionApi.request('catalog')
+    ]);
+    ZimboData.setCurrentUser(user);
+    ZimboData.setRemoteCatalog(catalog);
+    if (user) {
+      ZimboData.setDashboard(await ConstructionApi.request('dashboard'));
+    }
+  } catch (error) {
+    console.error('Backend initialization failed:', error);
+    showToast(`Backend unavailable: ${error.message}`, 'error');
+  }
+
   initTicker();
   renderCategoryFilters();
   renderHomeProducts();
@@ -42,6 +57,15 @@ function handleHash() {
 // NAVIGATION & PAGE ROUTING
 // ═══════════════════════════════════════════════════════════════
 function showPage(pageId) {
+  if (pageId === 'admin' && ZimboData.getCurrentUser()?.role !== 'manufacturer') {
+    showAuth('admin', 'login');
+    return;
+  }
+  if (pageId === 'retailer' && ZimboData.getCurrentUser()?.role !== 'retailer') {
+    showAuth('retailer', 'login');
+    return;
+  }
+
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
   const target = document.getElementById('page-' + pageId);
   if (target) {
@@ -338,8 +362,8 @@ function openMfrDetail(mfrId) {
       ${prodItems}
     </div>
     <div style="background: #FFFBEB; border: 1px solid #FDE68A; padding: 16px; border-radius: 8px;">
-      <h4 style="color: #92400E; margin-bottom: 6px;">Send Inquiry Directly to Factory via Formspree</h4>
-      <p style="font-size: 13px; color: #78350F; margin-bottom: 12px;">This message will be dispatched via Formspree endpoint and recorded in the system.</p>
+      <h4 style="color: #92400E; margin-bottom: 6px;">Send Inquiry Directly to Factory</h4>
+      <p style="font-size: 13px; color: #78350F; margin-bottom: 12px;">This message will be saved securely and shared with the manufacturer.</p>
       <button class="btn btn-primary btn-sm" onclick="closeModal('mfrModal'); openMfrInquiry('${m.id}')">Open Factory Inquiry Form</button>
     </div>
   `;
@@ -355,7 +379,6 @@ function openMfrInquiry(mfrId) {
 
   header.textContent = `Direct Factory Inquiry: ${m.name}`;
   body.innerHTML = `
-    <!-- Formspree Vanilla JS (Ajax) Integration Container -->
     <div data-fs-success style="display:none;"></div>
     <div data-fs-error style="display:none;"></div>
 
@@ -401,13 +424,15 @@ function openMfrInquiry(mfrId) {
 async function handleMfrInquirySubmit(e, mfrId) {
   e.preventDefault();
   const form = e.target;
-  const result = await FormspreeService.submitForm(form, {
+  const result = await ConstructionApi.submitForm(form, 'submissions', {
     formType: 'Manufacturer Direct Inquiry',
-    mfrId: mfrId
+    manufacturerId: mfrId,
+    data: Object.fromEntries(new FormData(form).entries())
   });
 
   if (result.success) {
-    showToast('Inquiry successfully sent to manufacturer via Formspree!', 'success');
+    ZimboData.recordSubmission(result.data.submission);
+    showToast('Inquiry saved and sent to the manufacturer!', 'success');
     setTimeout(() => closeModal('orderModal'), 2500);
   } else {
     showToast('Failed to send inquiry: ' + (result.error || 'Check details'), 'error');
@@ -462,6 +487,12 @@ function renderDesignsList() {
 }
 
 function openPostDesign() {
+  if (ZimboData.getCurrentUser()?.role !== 'retailer') {
+    showAuth('retailer', 'login');
+    showToast('Sign in as a buyer to post a custom design request.', 'info');
+    return;
+  }
+
   const header = document.getElementById('dsTitle');
   const body = document.getElementById('dsBody');
 
@@ -473,7 +504,7 @@ function openPostDesign() {
     <form id="postDesignForm" onsubmit="handlePostDesignSubmit(event)">
       <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 16px;">
         Describe what you need manufactured. Zimbabwean fabricators and manufacturers will review and submit price bids.
-        Your request will also be transmitted via Formspree (ID: <code>mljbjywj</code>).
+        Your request will be saved securely and shared with manufacturers for bidding.
       </p>
 
       <div class="form-group">
@@ -535,7 +566,7 @@ function openPostDesign() {
 
       <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
         <button type="button" class="btn btn-outline" onclick="closeModal('dsModal')">Cancel</button>
-        <button type="submit" class="btn btn-primary" data-fs-submit-btn>Publish Request & Dispatch</button>
+        <button type="submit" class="btn btn-primary" data-fs-submit-btn>Publish Request</button>
       </div>
     </form>
   `;
@@ -550,25 +581,19 @@ async function handlePostDesignSubmit(e) {
 
   const designObj = {
     title: formData.get('designTitle'),
-    clientName: formData.get('clientName'),
     category: formData.get('category'),
     budget: formData.get('budget'),
     quantity: formData.get('quantity'),
-    email: formData.get('email'),
     location: formData.get('location'),
     description: formData.get('message')
   };
 
-  const result = await FormspreeService.submitForm(form, {
-    formType: 'Custom Design RFQ',
-    ...designObj
-  });
+  const result = await ConstructionApi.submitForm(form, 'designs', designObj);
 
   if (result.success) {
-    // Add locally to the active designs list
-    ZimboData.addDesign(designObj);
+    ZimboData.addDesign(result.data.design);
     renderDesignsList();
-    showToast('Custom design published and sent to Formspree!', 'success');
+    showToast('Custom design published and shared with manufacturers!', 'success');
     setTimeout(() => closeModal('dsModal'), 2500);
   } else {
     showToast('Submission error: ' + (result.error || 'Please check entries'), 'error');
@@ -619,10 +644,16 @@ function viewDesignDetails(designId) {
 }
 
 function openPlaceBid(designId) {
+  if (ZimboData.getCurrentUser()?.role !== 'manufacturer') {
+    showAuth('admin', 'login');
+    showToast('Sign in as a manufacturer to submit a bid.', 'info');
+    return;
+  }
+
   const d = ZimboData.getDesigns().find(i => i.id === designId);
   if (!d) return;
 
-  const mfrs = ZimboData.getManufacturers();
+  const user = ZimboData.getCurrentUser();
   const header = document.getElementById('dsTitle');
   const body = document.getElementById('dsBody');
 
@@ -635,7 +666,7 @@ function openPlaceBid(designId) {
       <div class="form-group">
         <label class="form-label" for="bid_mfr">Select Your Manufacturing Company</label>
         <select id="bid_mfr" name="manufacturerName" class="form-select" required data-fs-field>
-          ${mfrs.map(m => `<option value="${escapeHtml(m.name)}">${escapeHtml(m.name)} (${escapeHtml(m.location)})</option>`).join('')}
+          <option value="${escapeHtml(user.manufacturerName)}">${escapeHtml(user.manufacturerName)} (${escapeHtml(user.location)})</option>
         </select>
         <span data-fs-error="manufacturerName"></span>
       </div>
@@ -661,7 +692,7 @@ function openPlaceBid(designId) {
 
       <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
         <button type="button" class="btn btn-outline" onclick="closeModal('dsModal')">Cancel</button>
-        <button type="submit" class="btn btn-earth" data-fs-submit-btn>Submit Binding Bid via Formspree</button>
+        <button type="submit" class="btn btn-earth" data-fs-submit-btn>Submit Manufacturer Bid</button>
       </div>
     </form>
   `;
@@ -674,21 +705,14 @@ async function handlePlaceBidSubmit(e, designId) {
   const form = e.target;
   const formData = new FormData(form);
 
-  const bidData = {
-    mfrName: formData.get('manufacturerName'),
-    amount: parseFloat(formData.get('bidAmount')) || 0,
+  const result = await ConstructionApi.submitForm(form, `designs/${encodeURIComponent(designId)}/bids`, {
+    amount: formData.get('bidAmount'),
     timeline: formData.get('timeline'),
     notes: formData.get('message')
-  };
-
-  const result = await FormspreeService.submitForm(form, {
-    formType: 'Manufacturer Design Bid',
-    designId: designId,
-    ...bidData
   });
 
   if (result.success) {
-    ZimboData.addBidToDesign(designId, bidData);
+    ZimboData.replaceDesign(result.data.design);
     renderDesignsList();
     showToast('Bid registered and forwarded to project owner!', 'success');
     setTimeout(() => closeModal('dsModal'), 2000);
@@ -806,6 +830,12 @@ function handleCartRemove(productId) {
 }
 
 function proceedToCheckout(grandTotal) {
+  if (ZimboData.getCurrentUser()?.role !== 'retailer') {
+    showAuth('retailer', 'login');
+    showToast('Sign in as a buyer to place an order.', 'info');
+    return;
+  }
+
   const body = document.getElementById('cartModalBody');
   const title = document.getElementById('cartModalTitle');
   const cart = ZimboData.getCart();
@@ -873,7 +903,7 @@ function proceedToCheckout(grandTotal) {
 
       <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
         <button type="button" class="btn btn-outline" onclick="renderCart()">← Back to Items</button>
-        <button type="submit" class="btn btn-primary" data-fs-submit-btn>Confirm & Transmit Order via Formspree</button>
+        <button type="submit" class="btn btn-primary" data-fs-submit-btn>Place Order Request</button>
       </div>
     </form>
   `;
@@ -893,21 +923,20 @@ async function handleCheckoutSubmit(e, grandTotal) {
     deliveryAddress: formData.get('deliveryAddress'),
     paymentMethod: formData.get('paymentMethod'),
     notes: formData.get('message'),
-    items: cart,
-    totalAmount: grandTotal
+    items: cart.map(item => ({ productId: item.id, quantity: Number(item.quantity) }))
   };
 
-  const result = await FormspreeService.submitForm(form, {
-    formType: 'Marketplace Order Checkout',
-    itemsSummary: cart.map(i => `${i.quantity}x ${i.name} ($${(i.quantity * i.price).toFixed(2)})`).join('; '),
-    totalAmountUSD: `$${grandTotal.toFixed(2)}`
-  });
+  const result = await ConstructionApi.submitForm(form, 'orders', orderData);
 
   if (result.success) {
-    // Record into local database
-    const createdOrder = ZimboData.addOrder(orderData);
+    const createdOrder = ZimboData.addOrder(result.data.order);
     ZimboData.clearCart();
     updateCartBadge();
+    try {
+      ZimboData.setDashboard(await ConstructionApi.request('dashboard'));
+    } catch (error) {
+      console.error('Order placed but dashboard refresh failed:', error);
+    }
     showToast(`Order #${createdOrder.id} successfully placed!`, 'success');
     setTimeout(() => {
       closeModal('cartModal');
@@ -982,15 +1011,20 @@ async function handleProductRfqSubmit(e, productId) {
   const form = e.target;
   const prod = ZimboData.getProductById(productId);
 
-  const result = await FormspreeService.submitForm(form, {
+  const result = await ConstructionApi.submitForm(form, 'submissions', {
     formType: 'Product Direct RFQ',
-    productId: productId,
-    productName: prod ? prod.name : 'Unknown Product',
-    manufacturer: prod ? prod.mfrName : 'Unknown'
+    manufacturerId: prod ? prod.mfrId : null,
+    data: {
+      ...Object.fromEntries(new FormData(form).entries()),
+      productId,
+      productName: prod ? prod.name : 'Unknown Product',
+      manufacturer: prod ? prod.mfrName : 'Unknown'
+    }
   });
 
   if (result.success) {
-    showToast('Quote request dispatched to manufacturer via Formspree!', 'success');
+    ZimboData.recordSubmission(result.data.submission);
+    showToast('Quote request saved and sent to the manufacturer!', 'success');
     setTimeout(() => closeModal('orderModal'), 2500);
   } else {
     showToast('Failed to send quote request: ' + (result.error || 'Please review entries'), 'error');
@@ -1053,7 +1087,7 @@ function renderAuthCard() {
 
       <div class="form-group">
         <label class="form-label" for="auth_pass">Password</label>
-        <input type="password" id="auth_pass" name="password" class="form-input" required data-fs-field placeholder="••••••••">
+        <input type="password" id="auth_pass" name="password" class="form-input" required minlength="12" maxlength="128" data-fs-field placeholder="At least 12 characters">
         <span data-fs-error="password"></span>
       </div>
 
@@ -1077,7 +1111,7 @@ function renderAuthCard() {
       ` : ''}
 
       <button type="submit" class="btn btn-primary" style="width: 100%; margin-top: 14px;" data-fs-submit-btn>
-        ${isSignup ? 'Complete Registration via Formspree' : 'Access Portal'}
+        ${isSignup ? 'Create Secure Account' : 'Sign In'}
       </button>
 
     </form>
@@ -1100,59 +1134,45 @@ async function handleAuthSubmit(e) {
   const formData = new FormData(form);
   const isMfr = activeAuthRole === 'admin';
   const isSignup = activeAuthMode === 'signup';
-
+  const email = formData.get('email');
+  const userName = formData.get('companyName') || String(email).split('@')[0];
+  const payload = {
+    role: isMfr ? 'manufacturer' : 'retailer',
+    email,
+    password: formData.get('password')
+  };
   if (isSignup) {
-    // Send registration details to Formspree endpoint mljbjywj!
-    const result = await FormspreeService.submitForm(form, {
-      formType: isMfr ? 'Manufacturer Registration' : 'Retailer Registration',
-      role: isMfr ? 'manufacturer' : 'retailer'
-    });
-
-    if (result.success || true) {
-      // Create user session and optionally mock manufacturer
-      const userName = formData.get('companyName') || formData.get('email').split('@')[0];
-      const user = {
-        name: userName,
-        email: formData.get('email'),
-        role: isMfr ? 'manufacturer' : 'retailer',
-        loggedIn: true
-      };
-      ZimboData.setCurrentUser(user);
-
-      if (isMfr) {
-        ZimboData.addManufacturer({
-          name: userName,
-          tagline: 'Custom Zimbabwean Manufacturing',
-          category: formData.get('category') || 'Bricks & Masonry',
-          location: formData.get('location') || 'Harare',
-          email: formData.get('email'),
-          verified: false,
-          about: 'Newly registered manufacturer on Construction Connect.'
-        });
-      }
-
-      showToast('Registration successful! Welcome to Construction Connect.', 'success');
-      updateNavUserStatus();
-      setTimeout(() => {
-        if (isMfr) showPage('admin');
-        else showPage('retailer');
-      }, 1500);
+    payload.name = userName;
+    if (isMfr) {
+      payload.category = formData.get('category');
+      payload.location = formData.get('location');
     }
-  } else {
-    // Login flow
-    const email = formData.get('email');
-    const user = {
-      name: email.split('@')[0],
-      email: email,
-      role: isMfr ? 'manufacturer' : 'retailer',
-      loggedIn: true
-    };
-    ZimboData.setCurrentUser(user);
-    showToast(`Signed in successfully as ${user.name}!`, 'success');
-    updateNavUserStatus();
-    if (isMfr) showPage('admin');
-    else showPage('retailer');
   }
+
+  const result = await ConstructionApi.submitForm(
+    form,
+    `auth/${isSignup ? 'signup' : 'login'}`,
+    payload
+  );
+  if (!result.success) return;
+
+  const user = result.data.user;
+  ZimboData.setCurrentUser(user);
+  form.reset();
+  try {
+    const [catalog, dashboard] = await Promise.all([
+      ConstructionApi.request('catalog'),
+      ConstructionApi.request('dashboard')
+    ]);
+    ZimboData.setRemoteCatalog(catalog);
+    ZimboData.setDashboard(dashboard);
+  } catch (error) {
+    console.error('Could not load account data:', error);
+    showToast(`Signed in, but account data could not be loaded: ${error.message}`, 'error');
+  }
+  showToast(`${isSignup ? 'Account created' : 'Signed in'} successfully. Welcome, ${user.name}!`, 'success');
+  updateNavUserStatus();
+  showPage(isMfr ? 'admin' : 'retailer');
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1162,7 +1182,8 @@ function renderAdminDashboard() {
   const content = document.getElementById('adminContent');
   if (!content) return;
 
-  const prods = ZimboData.getProducts();
+  const user = ZimboData.getCurrentUser();
+  const prods = ZimboData.getProducts().filter(p => p.mfrId === user.manufacturerId);
   const orders = ZimboData.getOrders();
   const designs = ZimboData.getDesigns();
   const submissions = ZimboData.getSubmissions();
@@ -1189,7 +1210,7 @@ function renderAdminDashboard() {
         <div style="font-size: 26px; font-weight: 800; color: var(--accent-green);">${orders.length}</div>
       </div>
       <div style="background: #fff; padding: 18px; border-radius: 8px; border: 1px solid var(--border);">
-        <span style="font-size: 12px; color: var(--text-muted); text-transform: uppercase;">Formspree Inquiries</span>
+        <span style="font-size: 12px; color: var(--text-muted); text-transform: uppercase;">Saved Inquiries</span>
         <div style="font-size: 26px; font-weight: 800; color: #3B82F6;">${submissions.length}</div>
       </div>
       <div style="background: #fff; padding: 18px; border-radius: 8px; border: 1px solid var(--border);">
@@ -1278,7 +1299,8 @@ function showAdminTab(tabId, el) {
 
 function renderAdminProductsTab() {
   const content = document.getElementById('adminContent');
-  const prods = ZimboData.getProducts();
+  const user = ZimboData.getCurrentUser();
+  const prods = ZimboData.getProducts().filter(p => p.mfrId === user.manufacturerId);
   content.innerHTML = `
     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
       <h2>Product Catalog & Inventory</h2>
@@ -1354,8 +1376,8 @@ function renderAdminSettingsTab() {
     <h2 style="margin-bottom: 20px;">Portal Settings</h2>
     <div style="background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 24px; max-width: 600px;">
       <div class="form-group">
-        <label class="form-label">Formspree Endpoint ID</label>
-        <input class="form-input" value="mljbjywj (Active)" readonly>
+        <label class="form-label">Order handling</label>
+        <input class="form-input" value="Orders are stored securely for manufacturer follow-up" readonly>
       </div>
       <div class="form-group">
         <label class="form-label">Currency Display</label>
@@ -1365,16 +1387,16 @@ function renderAdminSettingsTab() {
         </select>
       </div>
       <div class="form-group">
-        <label class="form-label">EcoCash Merchant Code</label>
-        <input class="form-input" value="984210 (Zimbo-Connect B2B Escrow)">
+        <label class="form-label">Payment collection</label>
+        <input class="form-input" value="Arranged directly with the manufacturer after order review" readonly>
       </div>
-      <button class="btn btn-primary" onclick="showToast('Settings saved!', 'success')">Save Settings</button>
     </div>
   `;
 }
 
 function openAddProductModal() {
-  const mfrs = ZimboData.getManufacturers();
+  const user = ZimboData.getCurrentUser();
+  const mfrs = ZimboData.getManufacturers().filter(m => m.id === user.manufacturerId);
   const header = document.getElementById('orderModal').querySelector('.modal-header h2');
   const body = document.getElementById('orderModalBody');
 
@@ -1432,35 +1454,51 @@ function openAddProductModal() {
   openModal('orderModal');
 }
 
-function handleCreateProductSubmit(e) {
+async function handleCreateProductSubmit(e) {
   e.preventDefault();
   const form = e.target;
   const formData = new FormData(form);
-  const mfr = ZimboData.getManufacturerById(formData.get('mfrId'));
-
-  const newProd = {
+  const product = {
     name: formData.get('name'),
-    mfrId: formData.get('mfrId'),
-    mfrName: mfr ? mfr.name : 'Verified Manufacturer',
     category: formData.get('category'),
-    price: parseFloat(formData.get('price')) || 0,
+    price: formData.get('price'),
     unit: formData.get('unit'),
-    moq: parseInt(formData.get('moq'), 10) || 1,
-    stockQty: parseInt(formData.get('stockQty'), 10) || 0,
-    specs: formData.get('specs') || 'Industrial standard',
-    badge: 'Direct Factory Price'
+    moq: formData.get('moq'),
+    stockQty: formData.get('stockQty'),
+    specs: formData.get('specs')
   };
 
-  ZimboData.addProduct(newProd);
+  const result = await ConstructionApi.submitForm(form, 'products', product);
+  if (!result.success) {
+    showToast(`Could not add product: ${result.error}`, 'error');
+    return;
+  }
+  ZimboData.addProduct(result.data.product);
+  try {
+    ZimboData.setRemoteCatalog(await ConstructionApi.request('catalog'));
+  } catch (error) {
+    console.error('Product was saved but the catalog refresh failed:', error);
+  }
   showToast('Product added to catalog!', 'success');
   closeModal('orderModal');
   renderAdminDashboard();
   renderHomeProducts();
 }
 
-function handleDeleteProduct(productId) {
+async function handleDeleteProduct(productId) {
   if (confirm('Are you sure you want to remove this product from the catalog?')) {
+    try {
+      await ConstructionApi.request(`products/${encodeURIComponent(productId)}`, { method: 'DELETE' });
+    } catch (error) {
+      showToast(`Could not remove product: ${error.message}`, 'error');
+      return;
+    }
     ZimboData.deleteProduct(productId);
+    try {
+      ZimboData.setRemoteCatalog(await ConstructionApi.request('catalog'));
+    } catch (error) {
+      console.error('Product was removed but the catalog refresh failed:', error);
+    }
     showToast('Product removed.', 'info');
     renderAdminDashboard();
     renderHomeProducts();
@@ -1491,7 +1529,7 @@ function renderRetailerDashboard() {
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
             <div>
               <strong style="font-size: 15px;">Order #${escapeHtml(o.id)}</strong>
-              <div style="font-size: 12px; color: var(--text-muted);">${escapeHtml(o.date || 'Recent')}</div>
+              <div style="font-size: 12px; color: var(--text-muted);">${escapeHtml(o.createdAt ? new Date(o.createdAt).toLocaleString() : o.date || 'Recent')}</div>
             </div>
             <div style="text-align: right;">
               <div style="font-weight: 800; color: var(--primary); font-size: 18px;">$${Number(o.totalAmount).toFixed(2)}</div>
@@ -1541,11 +1579,17 @@ function renderRetailerAccountTab() {
   `;
 }
 
-function handleLogout() {
-  ZimboData.setCurrentUser(null);
-  showToast('Logged out.', 'info');
-  updateNavUserStatus();
-  showPage('home');
+async function handleLogout() {
+  try {
+    await ConstructionApi.request('auth/logout', { method: 'POST', body: {} });
+    ZimboData.setCurrentUser(null);
+    ZimboData.setDashboard({ orders: [], submissions: [] });
+    showToast('Logged out.', 'info');
+    updateNavUserStatus();
+    showPage('home');
+  } catch (error) {
+    showToast(`Could not sign out: ${error.message}`, 'error');
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════

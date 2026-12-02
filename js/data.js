@@ -1,7 +1,6 @@
 /**
  * Construction Connect (Zimbo-Connect) - Core Data Layer
- * Handles mock databases, initial Zimbabwean manufacturer listings,
- * products, orders, custom designs, and localStorage sync.
+ * Handles the public catalog, browser cart, and API-backed account data.
  */
 
 const STORAGE_KEYS = {
@@ -442,15 +441,36 @@ const INITIAL_ORDERS = [
   }
 ];
 
+let currentUser = null;
+let remoteManufacturers = [];
+let remoteProducts = [];
+let remoteDesigns = [];
+let dashboardOrders = [];
+let dashboardSubmissions = [];
+
+function mergeRecords(base, remote) {
+  return Array.from(new Map([...base, ...remote].map(item => [item.id, item])).values());
+}
+
 // Data Access API
 const ZimboData = {
+  setRemoteCatalog(catalog) {
+    remoteManufacturers = Array.isArray(catalog.manufacturers) ? catalog.manufacturers : [];
+    remoteProducts = Array.isArray(catalog.products) ? catalog.products : [];
+    remoteDesigns = Array.isArray(catalog.designs) ? catalog.designs : [];
+  },
+
+  setDashboard(data) {
+    dashboardOrders = Array.isArray(data.orders) ? data.orders : [];
+    dashboardSubmissions = Array.isArray(data.submissions) ? data.submissions : [];
+  },
+
+  replaceDesign(design) {
+    remoteDesigns = mergeRecords(remoteDesigns, [design]);
+  },
+
   getManufacturers() {
-    try {
-      const stored = localStorage.getItem(STORAGE_KEYS.MANUFACTURERS);
-      if (stored) return JSON.parse(stored);
-    } catch (e) { console.warn(e); }
-    localStorage.setItem(STORAGE_KEYS.MANUFACTURERS, JSON.stringify(INITIAL_MANUFACTURERS));
-    return INITIAL_MANUFACTURERS;
+    return mergeRecords(INITIAL_MANUFACTURERS, remoteManufacturers);
   },
 
   saveManufacturers(list) {
@@ -462,14 +482,12 @@ const ZimboData = {
   },
 
   addManufacturer(mfr) {
-    const list = this.getManufacturers();
-    mfr.id = 'mfr-' + Date.now();
+    mfr.id = mfr.id || 'mfr-' + Date.now();
     mfr.verified = mfr.verified !== undefined ? mfr.verified : false;
     mfr.rating = mfr.rating || 5.0;
     mfr.reviewsCount = 0;
     mfr.logoText = mfr.name.split(' ').map(w => w[0]).join('').substring(0, 3).toUpperCase();
-    list.unshift(mfr);
-    this.saveManufacturers(list);
+    remoteManufacturers = mergeRecords(remoteManufacturers, [mfr]);
     return mfr;
   },
 
@@ -493,12 +511,7 @@ const ZimboData = {
   },
 
   getProducts() {
-    try {
-      const stored = localStorage.getItem(STORAGE_KEYS.PRODUCTS);
-      if (stored) return JSON.parse(stored);
-    } catch (e) { console.warn(e); }
-    localStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(INITIAL_PRODUCTS));
-    return INITIAL_PRODUCTS;
+    return mergeRecords(INITIAL_PRODUCTS, remoteProducts);
   },
 
   saveProducts(list) {
@@ -510,13 +523,11 @@ const ZimboData = {
   },
 
   addProduct(prod) {
-    const list = this.getProducts();
-    prod.id = 'prd-' + Date.now();
+    prod.id = prod.id || 'prd-' + Date.now();
     prod.price = parseFloat(prod.price) || 0;
     prod.moq = parseInt(prod.moq, 10) || 1;
     prod.stockQty = parseInt(prod.stockQty, 10) || 0;
-    list.unshift(prod);
-    this.saveProducts(list);
+    remoteProducts = mergeRecords(remoteProducts, [prod]);
     return prod;
   },
 
@@ -532,17 +543,11 @@ const ZimboData = {
   },
 
   deleteProduct(id) {
-    const list = this.getProducts().filter(p => p.id !== id);
-    this.saveProducts(list);
+    remoteProducts = remoteProducts.filter(p => p.id !== id);
   },
 
   getDesigns() {
-    try {
-      const stored = localStorage.getItem(STORAGE_KEYS.DESIGNS);
-      if (stored) return JSON.parse(stored);
-    } catch (e) { console.warn(e); }
-    localStorage.setItem(STORAGE_KEYS.DESIGNS, JSON.stringify(INITIAL_DESIGNS));
-    return INITIAL_DESIGNS;
+    return mergeRecords(INITIAL_DESIGNS, remoteDesigns);
   },
 
   saveDesigns(list) {
@@ -550,13 +555,11 @@ const ZimboData = {
   },
 
   addDesign(design) {
-    const list = this.getDesigns();
-    design.id = 'ds-' + Date.now();
-    design.status = 'Open for Bids';
-    design.createdAt = new Date().toISOString().split('T')[0];
-    design.bids = [];
-    list.unshift(design);
-    this.saveDesigns(list);
+    design.id = design.id || 'ds-' + Date.now();
+    design.status = design.status || 'Open for Bids';
+    design.createdAt = design.createdAt || new Date().toISOString();
+    design.bids = design.bids || [];
+    remoteDesigns = mergeRecords(remoteDesigns, [design]);
     return design;
   },
 
@@ -564,21 +567,16 @@ const ZimboData = {
     const list = this.getDesigns();
     const d = list.find(item => item.id === designId);
     if (d) {
-      bid.id = 'bid-' + Date.now();
+      bid.id = bid.id || 'bid-' + Date.now();
       d.bids.push(bid);
-      this.saveDesigns(list);
+      remoteDesigns = mergeRecords(remoteDesigns, [d]);
       return d;
     }
     return null;
   },
 
   getOrders() {
-    try {
-      const stored = localStorage.getItem(STORAGE_KEYS.ORDERS);
-      if (stored) return JSON.parse(stored);
-    } catch (e) { console.warn(e); }
-    localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(INITIAL_ORDERS));
-    return INITIAL_ORDERS;
+    return dashboardOrders;
   },
 
   saveOrders(list) {
@@ -586,12 +584,7 @@ const ZimboData = {
   },
 
   addOrder(order) {
-    const list = this.getOrders();
-    order.id = 'ORD-' + Math.floor(1000 + Math.random() * 9000);
-    order.date = new Date().toLocaleString();
-    order.status = 'Pending Review';
-    list.unshift(order);
-    this.saveOrders(list);
+    dashboardOrders = [order, ...dashboardOrders];
     return order;
   },
 
@@ -606,21 +599,13 @@ const ZimboData = {
     return null;
   },
 
-  // Form Submissions Record (Formspree logs)
+  // Server-backed form submission records
   getSubmissions() {
-    try {
-      const stored = localStorage.getItem(STORAGE_KEYS.SUBMISSIONS);
-      if (stored) return JSON.parse(stored);
-    } catch (e) {}
-    return [];
+    return dashboardSubmissions;
   },
 
   recordSubmission(submission) {
-    const list = this.getSubmissions();
-    submission.id = 'sub-' + Date.now();
-    submission.timestamp = new Date().toLocaleString();
-    list.unshift(submission);
-    localStorage.setItem(STORAGE_KEYS.SUBMISSIONS, JSON.stringify(list));
+    dashboardSubmissions = [submission, ...dashboardSubmissions];
     return submission;
   },
 
@@ -681,19 +666,12 @@ const ZimboData = {
 
   // Authentication & Session
   getCurrentUser() {
-    try {
-      const stored = localStorage.getItem(STORAGE_KEYS.CURRENT_USER);
-      if (stored) return JSON.parse(stored);
-    } catch (e) {}
-    return null;
+    return currentUser;
   },
 
   setCurrentUser(user) {
-    if (user) {
-      localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(user));
-    } else {
-      localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
-    }
+    currentUser = user;
+    localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
   },
 
   resetAllData() {
